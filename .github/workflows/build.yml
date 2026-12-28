@@ -1,0 +1,28 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Test
+        run: uv run --python 3.13 --with hidapi --with pillow python -m unittest
+      - name: Build
+        run: ./build.ps1
+      - name: Check that the .exe starts
+        run: ./dist/metrolist_arctis-pro.exe --help
+      - uses: actions/upload-artifact@v7
+        with:
+          name: metrolist_arctis-pro
+          path: dist/metrolist_arctis-pro.exe
+          if-no-files-found: error

@@ -1,0 +1,2 @@
+- Run tests with `uv run --with hidapi --with pillow python -m unittest`, since the dependencies are needed.
+- GG accepts height 64, but it shows nothing on the Nova Pro Wireless, so avoid 64 there.
