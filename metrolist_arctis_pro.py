@@ -16,8 +16,11 @@ Start it with "uv run metrolist_arctis_pro.py <command>", or "metrolist_arctis-p
 
 import argparse
 import getpass
+import hashlib
 import http.client
 import json
+import logging
+import logging.handlers
 import os
 import queue
 import subprocess
@@ -33,7 +36,10 @@ import hid
 from PIL import Image, ImageDraw, ImageFont
 
 CONFIG = Path.home() / ".metrolist_arctis-pro.toml"
+LOG = Path.home() / ".metrolist_arctis-pro.log"
+LOG_BYTES = 500_000  # then it becomes .log.1, and a new one starts
 DEFAULT_URL = "http://127.0.0.1:8765"
+REPOSITORY = "PearSlice/metrolist_arctis-pro"
 
 VENDOR = 0x1038
 # Nova Pro Wired, Wired Xbox, Wireless, Wireless Xbox, Wireless Xbox White. Only 0x12E0 has been tested.
@@ -54,6 +60,45 @@ GG_RETRY_SECONDS = 10
 PAUSED_SCREEN_SECONDS = 60  # then the normal screen comes back, which also limits OLED burn-in
 BASE_STATION_IN_USE_SECONDS = 3  # leave the screen alone after the volume is changed
 WHEEL_QUIET_SECONDS = 0.6  # notches closer together than this are one turn
+
+
+# --- Messages ----------------------------------------------------------------
+
+logger = logging.getLogger("metrolist_arctis-pro")
+logger.setLevel(logging.INFO)
+logger.propagate = False
+logger.addHandler(logging.NullHandler())
+
+
+def say(message):
+    """Prints a message, and writes it to the log file if there is one."""
+    print(message, flush=True)
+    logger.info(message)
+
+
+def start_log():
+    """Also writes messages and crashes to a file. The program works without it."""
+    try:
+        handler = logging.handlers.RotatingFileHandler(LOG, maxBytes=LOG_BYTES, backupCount=1, encoding="utf-8")
+    except OSError as error:
+        print(f"Cannot write the log file: {error}", flush=True)
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+    logger.addHandler(handler)
+
+    def on_crash(kind, error, trace):
+        logger.error("Crashed", exc_info=(kind, error, trace))
+        sys.__excepthook__(kind, error, trace)
+
+    sys.excepthook = on_crash
+    threading.excepthook = lambda crash: on_crash(crash.exc_type, crash.exc_value, crash.exc_traceback)
+
+
+def stop_log():
+    for handler in logger.handlers[:]:
+        if isinstance(handler, logging.FileHandler):
+            logger.removeHandler(handler)
+            handler.close()
 
 
 # --- Metrolist ---------------------------------------------------------------
@@ -109,7 +154,7 @@ class Player:
 
     def report(self, problem):
         if problem != self.problem:
-            print(problem or "Connected to Metrolist.", flush=True)
+            say(problem or "Connected to Metrolist.")
             self.problem = problem
 
     def run(self):
@@ -375,11 +420,10 @@ class GG:
 
     def report(self, connected):
         if connected != self.connected:
-            print(
+            say(
                 "Drawing through SteelSeries GG."
                 if connected
-                else f"SteelSeries GG is not answering, so drawing over USB. Trying GG every {GG_RETRY_SECONDS} seconds.",
-                flush=True,
+                else f"SteelSeries GG is not answering, so drawing over USB. Trying GG every {GG_RETRY_SECONDS} seconds."
             )
         self.connected = connected
 
@@ -495,7 +539,7 @@ def swallow_keys(presses, player):
         return user32.CallNextHookEx(None, code, message, details)
 
     if not user32.SetWindowsHookExW(13, on_key, None, 0):
-        print("Windows will also react to the media buttons:", ctypes.WinError(ctypes.get_last_error()))
+        say(f"Windows will also react to the media buttons: {ctypes.WinError(ctypes.get_last_error())}")
         return
     message = wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
@@ -522,13 +566,88 @@ def stop_on_close(stop, stopped):
 
 
 def only_one_bridge():
-    """Two bridges would fight over the screen. Windows frees the name when the program ends."""
+    """Two bridges would fight over the screen. Returns a function that lets another one start."""
     import ctypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW(None, 0, "metrolist_arctis-pro")
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.CreateMutexW(None, 0, "metrolist_arctis-pro")
     if ctypes.get_last_error() == 183:  # already exists
         sys.exit("The bridge is already running.")
+    return lambda: kernel32.CloseHandle(handle)
+
+
+def version_numbers(text):
+    return tuple(int(part) for part in text.split()[0].removeprefix("v").split("."))
+
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "metrolist_arctis-pro"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return response.read()
+
+
+def new_process_environment():
+    """Without this, a .exe started by a .exe would use the unpacked files of the first one."""
+    return {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+
+
+def install_update(exe, current):
+    """Replaces the .exe if GitHub has a newer release. Returns True if it did.
+
+    Windows allows a running .exe to be renamed, but not to be overwritten or deleted.
+    """
+    new, old = exe.with_name(f"{exe.stem}.new.exe"), exe.with_name(f"{exe.stem}.old.exe")
+    try:
+        release = json.loads(fetch(f"https://api.github.com/repos/{REPOSITORY}/releases/latest"))
+        tag = release["tag_name"]
+        if version_numbers(tag) <= version_numbers(current):
+            return False
+        say(f"Updating from {current} to {tag}.")
+        asset = next(asset for asset in release["assets"] if asset["name"] == "metrolist_arctis-pro.exe")
+        if not asset["browser_download_url"].startswith(f"https://github.com/{REPOSITORY}/releases/download/"):
+            raise ValueError("unexpected download address")
+        data = fetch(asset["browser_download_url"])
+        if asset["digest"] != "sha256:" + hashlib.sha256(data).hexdigest():
+            raise ValueError("the download does not match its checksum")
+        new.write_bytes(data)
+        check = subprocess.run([new, "--help"], env=new_process_environment(), capture_output=True, timeout=60)
+        if check.returncode:
+            raise ValueError("the new version does not start")
+        old.unlink(missing_ok=True)
+        exe.rename(old)
+        try:
+            new.rename(exe)
+        except OSError:
+            old.rename(exe)
+            raise
+        return True
+    except Exception as error:  # whatever goes wrong, the current version must still run
+        say(f"Could not check for updates or install one: {error}")
+        try:
+            new.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def remove_old_version(exe):
+    try:
+        exe.with_name(f"{exe.stem}.old.exe").unlink(missing_ok=True)
+    except OSError:
+        pass  # still running, so the next start removes it
+
+
+def restart(exe):
+    """Runs the new version in this window, and ends together with it."""
+    stop_log()  # the new version writes to the same file
+    process = subprocess.Popen([exe, *sys.argv[1:]], env=new_process_environment())
+    while True:
+        try:
+            sys.exit(process.wait())
+        except KeyboardInterrupt:
+            pass  # the new version also gets Ctrl+C, and gives the screen back first
 
 
 def startup_shortcut():
@@ -599,7 +718,11 @@ def setup():
     wheel = ask_yes("This replaces its game/chat balance. Use it?", saved.get("wheel", True))
     print("\nThe song can be drawn over USB, which scrolls more smoothly, or through the SteelSeries GG app.")
     screen = "gg" if ask_yes("Use SteelSeries GG?", saved.get("screen") == "gg") else "usb"
-    settings = {"url": url, "token": token, "wheel": wheel, "screen": screen}
+    update = saved.get("update", False)
+    if getattr(sys, "frozen", False):
+        print("\nAt each start, the program can ask GitHub for a newer version and install it.")
+        update = ask_yes("Update automatically?", saved.get("update", True))
+    settings = {"url": url, "token": token, "wheel": wheel, "screen": screen, "update": update}
     CONFIG.write_text("".join(f"{key} = {json.dumps(value)}\n" for key, value in settings.items()), encoding="utf-8")
     CONFIG.chmod(0o600)
     print(f"It works. Saved to {CONFIG}")
@@ -644,7 +767,7 @@ def run(player, use_wheel=True, use_gg=False, stop=None):
         stop_on_close(stop, stopped)
     screen, gg = Screen(), GG() if use_gg else None
     tick, song = 0, None
-    print("Running. Press Ctrl+C to stop.", flush=True)
+    say("Running. Press Ctrl+C to stop.")
     try:
         while not stop.is_set():
             now = time.monotonic()
@@ -687,6 +810,7 @@ def run(player, use_wheel=True, use_gg=False, stop=None):
                 restore()
             except OSError:
                 pass
+        say("Stopped.")
         stopped.set()
 
 
@@ -773,11 +897,19 @@ def main():
     elif options.command.startswith("startup"):
         startup(options.command == "startup-on")
     else:
-        if sys.platform == "win32":
-            only_one_bridge()
+        let_another_start = only_one_bridge() if sys.platform == "win32" else None
+        start_log()
         if not load_config() and sys.stdin and sys.stdin.isatty():
             setup()
         config = read_config()
+        if sys.platform == "win32" and getattr(sys, "frozen", False):
+            exe = Path(sys.executable)
+            remove_old_version(exe)
+            version = (Path(sys._MEIPASS) / "version.txt").read_text(encoding="utf-8")
+            say(f"Version {version}")
+            if config.get("update", False) and install_update(exe, version):
+                let_another_start()
+                restart(exe)
         player = Player(Metrolist(config.get("url", DEFAULT_URL), config["token"]))
         run(player, config.get("wheel", True), (options.screen or config.get("screen", "usb")) == "gg")
 
@@ -786,8 +918,11 @@ if __name__ == "__main__":
     try:
         main()
     except SystemExit as error:
+        if isinstance(error.code, str):
+            logger.error(error.code)
         # Opened by double-click: keep the window open long enough to read the message.
-        if error.code and getattr(sys, "frozen", False) and len(sys.argv) == 1 and sys.stdin and sys.stdin.isatty():
+        double_clicked = getattr(sys, "frozen", False) and len(sys.argv) == 1 and sys.stdin and sys.stdin.isatty()
+        if isinstance(error.code, str) and double_clicked:
             print(error.code)
             input("Press Enter to close.")
             sys.exit(1)

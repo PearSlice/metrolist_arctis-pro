@@ -289,12 +289,15 @@ class SettingsTest(unittest.TestCase):
 
     def test_setup_saves_and_keeps_what_is_not_changed(self):
         first = self.setup_with("192.168.1.20", "n", "", token="Bearer abc")
-        self.assertEqual(first, {"url": "http://192.168.1.20:8765", "token": "abc", "wheel": False, "screen": "usb"})
+        self.assertEqual(first, {"url": "http://192.168.1.20:8765", "token": "abc", "wheel": False, "screen": "usb", "update": False})
         self.assertEqual(self.setup_with("", "", "y"), {**first, "screen": "gg"})
+        with mock.patch.object(nm.sys, "frozen", True, create=True):  # only the .exe asks about updates
+            self.assertFalse(self.setup_with("", "", "", "")["update"])  # Enter keeps the saved choice
+            self.assertTrue(self.setup_with("", "", "", "y")["update"])
 
     def test_settings_from_before_the_screen_choice_use_usb(self):
         nm.CONFIG.write_text('url = "http://a:1"\ntoken = "abc"\nwheel = true\n')
-        with mock.patch.object(nm, "run") as run, mock.patch.object(nm, "only_one_bridge"):
+        with mock.patch.object(nm, "run") as run, mock.patch.multiple(nm, only_one_bridge=mock.DEFAULT, start_log=mock.DEFAULT):
             for arguments, expected in ([], False), (["--screen", "gg"], True):
                 with mock.patch.object(nm.sys, "argv", ["x", *arguments]):
                     nm.main()
@@ -316,6 +319,120 @@ class SettingsTest(unittest.TestCase):
             self.assertTrue(nm.startup_shortcut().exists())
             nm.startup(False)
             self.assertFalse(nm.startup_shortcut().exists())
+
+
+class LogTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.log = Path(folder.name) / "bridge.log"
+        hooks = nm.sys.excepthook, threading.excepthook
+
+        def restore():
+            nm.stop_log()
+            nm.sys.excepthook, threading.excepthook = hooks
+
+        self.addCleanup(restore)
+        for patch in (mock.patch.object(nm, "LOG", self.log), mock.patch.object(nm.sys, "__excepthook__")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_messages_go_to_both(self):
+        with mock.patch("builtins.print") as printed:
+            nm.say("before the log")
+            nm.start_log()
+            nm.say("Grüße 日本")
+        self.assertEqual([call.args[0] for call in printed.call_args_list], ["before the log", "Grüße 日本"])
+        self.assertRegex(self.log.read_text(encoding="utf-8"), r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d Grüße 日本\n$")
+
+    def test_crash_in_a_thread_is_logged(self):
+        nm.start_log()
+        thread = threading.Thread(target=lambda: 1 / 0)
+        thread.start()
+        thread.join()
+        text = self.log.read_text(encoding="utf-8")
+        self.assertIn("Crashed", text)
+        self.assertIn("ZeroDivisionError", text)
+
+    def test_size_is_limited(self):
+        with mock.patch.object(nm, "LOG_BYTES", 200), mock.patch("builtins.print"):
+            nm.start_log()
+            for number in range(50):
+                nm.say(f"message {number}")
+        self.assertEqual(sorted(path.name for path in self.log.parent.iterdir()), ["bridge.log", "bridge.log.1"])
+        self.assertLessEqual(self.log.stat().st_size, 200)
+        self.assertIn("message 49", self.log.read_text(encoding="utf-8"))
+
+    def test_works_when_the_file_cannot_be_written(self):
+        with mock.patch.object(nm, "LOG", self.log.parent), mock.patch("builtins.print") as printed:
+            nm.start_log()
+            nm.say("still running")
+        self.assertEqual(printed.call_args.args[0], "still running")
+
+
+class UpdateTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.exe = Path(folder.name) / "renamed by the user.exe"
+        self.exe.write_bytes(b"old")
+        self.digest = "sha256:" + nm.hashlib.sha256(b"new").hexdigest()
+        self.address = "https://github.com/PearSlice/metrolist_arctis-pro/releases/download/v0.10.0/x.exe"
+        self.tag, self.returncode = "v0.10.0", 0
+        run = mock.Mock(side_effect=lambda *a, **k: mock.Mock(returncode=self.returncode))
+        for patch in (
+            mock.patch.object(nm, "fetch", side_effect=self.fetch),
+            mock.patch.object(nm.subprocess, "run", run),
+            mock.patch("builtins.print"),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fetch(self, url):
+        if url == self.address:
+            return b"new"
+        asset = {"name": "metrolist_arctis-pro.exe", "browser_download_url": self.address, "digest": self.digest}
+        return json.dumps({"tag_name": self.tag, "assets": [{"name": "LICENSE"}, asset]}).encode()
+
+    def files(self):
+        return {path.name.removeprefix("renamed by the user"): path.read_bytes() for path in self.exe.parent.iterdir()}
+
+    def test_newer_release_replaces_the_exe(self):
+        self.assertTrue(nm.install_update(self.exe, "0.9.0 with unreleased changes"))
+        self.assertEqual(self.files(), {".exe": b"new", ".old.exe": b"old"})
+        nm.remove_old_version(self.exe)
+        self.assertEqual(self.files(), {".exe": b"new"})
+
+    def test_same_or_older_release_is_ignored(self):
+        for current in ("0.10.0", "0.11.0", "1.0.0"):
+            self.assertFalse(nm.install_update(self.exe, current))
+        self.assertEqual(self.files(), {".exe": b"old"})
+
+    def test_anything_wrong_keeps_the_current_version(self):
+        for change in (
+            {"digest": "sha256:0"},
+            {"digest": None},
+            {"address": "https://example.com/x.exe"},
+            {"tag": "nightly"},
+            {"returncode": 1},
+        ):
+            with self.subTest(change), mock.patch.multiple(self, **change):
+                self.assertFalse(nm.install_update(self.exe, "0.9.0"))
+                self.assertEqual(self.files(), {".exe": b"old"})
+        with mock.patch.object(nm, "fetch", side_effect=OSError("offline")):
+            self.assertFalse(nm.install_update(self.exe, "0.9.0"))
+
+    def test_failed_swap_is_undone(self):
+        rename = Path.rename
+
+        def fail_for_new(path, target):
+            if path.name.endswith(".new.exe"):
+                raise PermissionError("locked")
+            return rename(path, target)
+
+        with mock.patch.object(Path, "rename", fail_for_new):
+            self.assertFalse(nm.install_update(self.exe, "0.9.0"))
+        self.assertEqual(self.files(), {".exe": b"old"})
 
 
 class WheelTest(unittest.TestCase):

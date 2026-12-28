@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 - 2026-12-28
+
+- The `.exe` can update itself from GitHub at each start. Setup asks whether it should. If you already have settings, this stays off until you run `setup` again.
+- Messages and crash details are also written to a log file, next to the settings.
+- The `.exe` shows its version when it starts.
+- The `.exe` is about 5 MB smaller.
+- The README covers updates, the log file, and how to remove the program.
+
+Version 0.2.0 and older can't update themselves, so download this version by hand.
+
 ## 0.2.0 - 2026-12-28
 
 - Shows the time of day at the top right.

@@ -1,4 +1,4 @@
-"""Writes the details that Windows shows in the properties of the .exe. Used by build.ps1.
+"""Writes the details that Windows shows in the properties of the .exe, and its version. Used by build.ps1.
 
 The version is the newest one in CHANGELOG.md. A build with unreleased changes says so.
 """
@@ -22,6 +22,7 @@ details = {
     "ProductName": "metrolist_arctis-pro",
     "ProductVersion": version,
 }
+Path(sys.argv[2]).write_text(version, encoding="utf-8")
 strings = ", ".join(f"StringStruct({name!r}, {value!r})" for name, value in details.items())
 Path(sys.argv[1]).write_text(
     f"""VSVersionInfo(
