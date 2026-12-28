@@ -16,7 +16,7 @@ First, get a token from Metrolist (Android or desktop):
 1. Download `metrolist_arctis-pro.exe` from the [latest release](https://github.com/PearSlice/metrolist_arctis-pro/releases/latest) and put it in a folder where it can stay.
 2. Open it. The first time, it asks for Metrolist's address, for example `http://192.168.1.20:8765`, and the token.
 
-The `.exe` isn't signed, so Windows may warn you before it opens.
+**If Windows shows a warning:** the `.exe` isn't signed, because a certificate costs money, so Windows says "Windows protected your PC" and "Unknown publisher". If you downloaded it from the release page above, choose **More info**, then **Run anyway**. Some PCs block unsigned programs completely, for example with Smart App Control. On those, use uv instead of turning the protection off.
 
 To start it minimized each time you sign in to Windows, open a terminal in that folder and run `.\metrolist_arctis-pro.exe startup-on`. `startup-off` undoes this. Run `startup-on` again if you move the file.
 
@@ -28,10 +28,6 @@ To start it minimized each time you sign in to Windows, open a terminal in that 
 
 The commands below work both ways: write them after `.\metrolist_arctis-pro.exe` or `uv run metrolist_arctis_pro.py`.
 
-### Settings
-
-The settings are saved in `.metrolist_arctis-pro.toml` in your home folder. The token is stored there as plain text, and Metrolist's API is plain HTTP, so use it only on a network you trust.
-
 ## Choose how to draw
 
 Setup asks whether to draw over USB or through SteelSeries GG. To change it later, run `setup` again and press Enter to keep the rest, or set `screen = "usb"` or `screen = "gg"` in the settings file. `--screen usb` or `--screen gg` overrides it for one run.
@@ -40,7 +36,7 @@ Setup asks whether to draw over USB or through SteelSeries GG. To change it late
 |---|---|---|
 | Needs GG running | No | Yes |
 | Listed in GG as Metrolist | No | Yes |
-| Shows | Title, artist, play/pause, time, progress bar | Artist, larger title, thin progress bar |
+| Shows | Title, time of day, artist, play/pause, song time, progress bar | Artist, time of day, larger title, thin progress bar |
 | Scrolling | Smoother | About 9 pictures a second |
 
 If GG isn't running, the song is drawn over USB until GG answers. The wheel always uses USB. GG doesn't tell the program whether it shows the song, so if nothing appears, check that Metrolist is turned on in GG's list of apps.
@@ -55,6 +51,23 @@ Press the wheel to switch it from volume to ChatMix, then turn it:
 One turn counts once, however many notches it has. Press the wheel again to go back to volume.
 
 This replaces the wheel's game/chat balance while Metrolist has a song loaded, and may conflict with ChatMix in SteelSeries Sonar. To keep the balance, answer no in the setup or set `wheel = false` in the settings file. Stop the program with Ctrl+C or by closing its window. Ending it in Task Manager can leave ChatMix mode on until the next run.
+
+## Where the settings are stored
+
+Setup saves them in one file in your home folder, for the `.exe` and for uv alike:
+
+`C:\Users\<your name>\.metrolist_arctis-pro.toml`
+
+To open it, run `notepad $HOME\.metrolist_arctis-pro.toml` in PowerShell. Restart the program after a change.
+
+| Setting | Meaning | If left out |
+|---|---|---|
+| `url` | Address of Metrolist | `"http://127.0.0.1:8765"` |
+| `token` | Client token from Metrolist | Required |
+| `wheel` | `true` if the wheel controls Metrolist | `true` |
+| `screen` | `"usb"` or `"gg"` | `"usb"` |
+
+The token is stored as plain text, so don't share this file. Metrolist's API is plain HTTP, so use it only on a network you trust. To remove your settings, delete the file.
 
 ## Good to know
 

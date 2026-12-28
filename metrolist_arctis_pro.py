@@ -164,13 +164,13 @@ def font_for(text, size):
     return FONTS[cjk, size]
 
 
-def draw_line(image, y, height, text, size, tick, step=2):
+def draw_line(image, y, height, text, size, tick, step=2, room=WIDTH):
     """Draws one line of text, scrolling it when it is too wide."""
     font = font_for(text, size)
     width = int(font.getlength(text))
-    strip = Image.new("1", (WIDTH, height))
+    strip = Image.new("1", (room, height))
     draw = ImageDraw.Draw(strip)
-    if width <= WIDTH:
+    if width <= room:
         draw.text((0, 0), text, font=font, fill=1)
     else:
         loop = width + 24
@@ -184,10 +184,20 @@ def clock(seconds):
     return f"{int(seconds) // 60}:{int(seconds) % 60:02}"
 
 
+def draw_time_of_day(image, y):
+    """Draws the clock at the right, and returns the room that is left for the text before it."""
+    now = time.strftime("%H:%M")
+    font = font_for(now, 13)
+    left = WIDTH - 1 - int(font.getlength(now))
+    ImageDraw.Draw(image).text((left, y), now, font=font, fill=1)
+    return left - 6
+
+
 def render(song, playing, elapsed, duration, tick=0):
     image = Image.new("1", (WIDTH, HEIGHT))
     draw = ImageDraw.Draw(image)
-    draw_line(image, 0, 22, song.get("title") or "Unknown title", 15, tick)
+    room = draw_time_of_day(image, 2)  # on the baseline of the larger title
+    draw_line(image, 0, 22, song.get("title") or "Unknown title", 15, tick, room=room)
     draw_line(image, 22, 17, song.get("artists") or "", 12, tick)
     if playing:
         draw.polygon([(1, 46), (1, 54), (8, 50)], fill=1)
@@ -204,9 +214,10 @@ def render(song, playing, elapsed, duration, tick=0):
 
 
 def render_simple(song, elapsed, duration, tick=0):
-    """Artist, title and a thin progress bar, for SteelSeries GG."""
+    """Artist, time of day, title and a thin progress bar, for SteelSeries GG."""
     image = Image.new("1", (WIDTH, GG_HEIGHT))
-    draw_line(image, 0, 18, song.get("artists") or "", 13, tick, step=1)
+    room = draw_time_of_day(image, 0)
+    draw_line(image, 0, 18, song.get("artists") or "", 13, tick, step=1, room=room)
     draw_line(image, 19, 26, song.get("title") or "Unknown title", 18, tick, step=1)
     if duration:
         draw = ImageDraw.Draw(image)

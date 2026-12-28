@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 - 2026-12-28
+
+- Shows the time of day at the top right.
+- The `.exe` has its own icon.
+- The `.exe` shows PearSlice, its version and a description in its file properties.
+- The README explains the warning that Windows shows for the `.exe`, and where the settings are stored.
+
 ## 0.1.0 - 2026-12-28
 
 First release.

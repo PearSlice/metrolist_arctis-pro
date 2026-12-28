@@ -105,6 +105,32 @@ class ScreenTest(unittest.TestCase):
             self.assertEqual(device.write.call_count, 1)
 
 
+class TimeOfDayTest(unittest.TestCase):
+    def check(self, height, render):
+        """The first line must stay clear of the clock, however long it is."""
+
+        def top(text, now, tick=0):
+            with mock.patch.object(nm.time, "strftime", return_value=now) as strftime:
+                image = render(text, tick)
+            strftime.assert_called_once_with("%H:%M")
+            return image.crop((0, 0, 128, height))
+
+        for now in ("00:00", "11:11", "18:47"):
+            left, _, right, _ = top(" ", now).getbbox()
+            self.assertGreaterEqual(right, 124)
+            for tick in (0, 40):
+                scrolled = top("W" * 40, now, tick)
+                self.assertIsNone(scrolled.crop((left - 5, 0, left, height)).getbbox())
+                clock = (left, 0, 128, height)
+                self.assertEqual(scrolled.crop(clock).tobytes(), top(" ", now).crop(clock).tobytes())
+
+    def test_usb(self):
+        self.check(22, lambda text, tick: nm.render({"title": text, "artists": "x"}, True, 50, 100, tick))
+
+    def test_gg(self):
+        self.check(18, lambda text, tick: nm.render_simple({"title": "x", "artists": text}, 50, 100, tick))
+
+
 class MockGG(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
